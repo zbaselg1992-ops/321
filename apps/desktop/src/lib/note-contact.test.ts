@@ -1,25 +1,36 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ContactMatch } from '@reflect/core'
+import type { ContactMatch, ResolveOrCreateNoteResult } from '@reflect/core'
 import type { NoteSession } from '@/editor/note-session'
 
 const readNote = vi.hoisted(() => vi.fn<(path: string) => Promise<string>>())
 const writeNote = vi.hoisted(() => vi.fn(async () => {}))
-const noteExists = vi.hoisted(() => vi.fn(async () => false))
 const openSession = vi.hoisted(() => vi.fn<(path: string) => NoteSession | null>(() => null))
-const createNoteWithTitle = vi.hoisted(() => vi.fn(async () => 'notes/created.md'))
+const resolveOrCreateNoteWithTitle = vi.hoisted(() =>
+  vi.fn<() => Promise<ResolveOrCreateNoteResult>>(async () => ({
+    kind: 'created',
+    path: 'notes/created.md',
+  })),
+)
+const personNoteOwnerForContact = vi.hoisted(() =>
+  vi.fn<() => Promise<{ title: string; email: string; linkable: boolean } | null>>(
+    async () => null,
+  ),
+)
 
 vi.mock('@reflect/core', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@reflect/core')>()),
   readNote,
   writeNote,
-  noteExists,
-  createNoteWithTitle,
+  resolveOrCreateNoteWithTitle,
+  personNoteOwnerForContact,
 }))
 vi.mock('@/editor/open-documents', () => ({ openSession }))
 
-const { addContactToNote, createPersonNoteFromContact, ignoreContactSuggestion } = await import(
-  './note-contact'
-)
+const {
+  addContactToNote,
+  ignoreContactSuggestion,
+  resolvePersonNoteTargetFromContact,
+} = await import('./note-contact')
 
 const ADA: ContactMatch = {
   fullName: 'Ada Lovelace',
@@ -34,9 +45,9 @@ const ADA_BLOCK = '- Type: #person\n- Email: ada@example.com\n- Phone: +1 555 01
 beforeEach(() => {
   readNote.mockReset()
   writeNote.mockClear()
-  noteExists.mockReset()
-  noteExists.mockResolvedValue(false)
-  createNoteWithTitle.mockClear()
+  resolveOrCreateNoteWithTitle.mockClear()
+  personNoteOwnerForContact.mockReset()
+  personNoteOwnerForContact.mockResolvedValue(null)
   openSession.mockReset()
   openSession.mockReturnValue(null)
 })
@@ -143,21 +154,64 @@ describe('addContactToNote', () => {
   })
 })
 
-describe('createPersonNoteFromContact', () => {
-  it('creates the person note prefilled with the details block', async () => {
-    await createPersonNoteFromContact(ADA, 3)
+describe('resolvePersonNoteTargetFromContact', () => {
+  it('resolves or creates the person note with the details block as its seed', async () => {
+    await expect(resolvePersonNoteTargetFromContact(ADA, 3)).resolves.toBe(
+      'Ada Lovelace',
+    )
 
-    expect(createNoteWithTitle).toHaveBeenCalledWith('Ada Lovelace', 3, ADA_BLOCK)
+    expect(resolveOrCreateNoteWithTitle).toHaveBeenCalledWith('Ada Lovelace', 3, ADA_BLOCK)
   })
 
-  it('skips creation when the slug path already exists (index-lag backstop)', async () => {
-    noteExists.mockResolvedValue(true)
+  it('returns a linkable email owner instead of creating a duplicate', async () => {
+    personNoteOwnerForContact.mockResolvedValue({
+      title: 'Augusta Ada King',
+      email: 'ada@example.com',
+      linkable: true,
+    })
 
-    await createPersonNoteFromContact(ADA, 3)
+    await expect(resolvePersonNoteTargetFromContact(ADA, 3)).resolves.toBe(
+      'Augusta Ada King',
+    )
 
-    expect(noteExists).toHaveBeenCalledWith('notes/ada-lovelace.md')
-    expect(createNoteWithTitle).not.toHaveBeenCalled()
+    expect(resolveOrCreateNoteWithTitle).not.toHaveBeenCalled()
   })
+
+  it('cancels the link for an ambiguous email owner', async () => {
+    personNoteOwnerForContact.mockResolvedValue({
+      title: 'Ada Lovelace',
+      email: 'ada@example.com',
+      linkable: false,
+    })
+
+    await expect(resolvePersonNoteTargetFromContact(ADA, 3)).resolves.toBeNull()
+
+    expect(resolveOrCreateNoteWithTitle).not.toHaveBeenCalled()
+  })
+
+  it('cancels the link for an owner whose title is unsafe in wiki syntax', async () => {
+    personNoteOwnerForContact.mockResolvedValue({
+      title: 'Ada | Lovelace',
+      email: 'ada@example.com',
+      linkable: true,
+    })
+
+    await expect(resolvePersonNoteTargetFromContact(ADA, 3)).resolves.toBeNull()
+
+    expect(resolveOrCreateNoteWithTitle).not.toHaveBeenCalled()
+  })
+
+  it.each(['ambiguous', 'unavailable'] as const)(
+    'cancels the link when name resolution is %s',
+    async (kind) => {
+      resolveOrCreateNoteWithTitle.mockResolvedValue({
+        kind,
+        paths: ['notes/ada-lovelace.md'],
+      })
+
+      await expect(resolvePersonNoteTargetFromContact(ADA, 3)).resolves.toBeNull()
+    },
+  )
 })
 
 describe('ignoreContactSuggestion', () => {

@@ -18,7 +18,7 @@ import { reportAmbiguousNoteTitle } from '@/editor/ambiguous-note-feedback'
 import { buildAutocompleteEntries } from '@/editor/wiki-autocomplete-entries'
 import { useContactsAuthorization } from '@/hooks/use-contacts-authorization'
 import { formatDayLabel, todayIso } from '@/lib/dates'
-import { createPersonNoteFromContact } from '@/lib/note-contact'
+import { resolvePersonNoteTargetFromContact } from '@/lib/note-contact'
 import { startOperation } from '@/lib/operations'
 import { useGraph } from '@/providers/graph-provider'
 import { useSettings } from '@/providers/settings-provider'
@@ -111,22 +111,34 @@ export function useEditorAutocomplete(): EditorAutocomplete {
           }
         }
         if (entry.kind === 'contact') {
-          const { contact } = entry
+          const { contact, target, email, existingPersonNote } = entry.suggestion
+          const primaryDetail = email ?? contact.phones[0] ?? 'Contact'
+          const detail =
+            existingPersonNote && target !== contact.fullName
+              ? `${primaryDetail} → ${target}`
+              : primaryDetail
           return {
-            target: contact.fullName,
+            target,
             label: contact.fullName,
-            detail: contact.emails[0] ?? contact.phones[0] ?? 'Contact',
-            // Like the create row: the menu inserts the link text; the person
-            // note is born in the background, prefilled from the contact.
-            onSelect: () => {
-              if (generation !== null) {
-                void createPersonNoteFromContact(contact, generation).catch(
-                  (error: unknown) => {
-                    console.error('create-person-note failed:', error)
+            detail,
+            ...(generation === null
+              ? {}
+              : {
+                  // The Contacts query is cached menu state. Resolve email
+                  // ownership again before this provisional target becomes
+                  // durable; Meowdown maps the link through intervening edits.
+                  resolveTarget: async () => {
+                    try {
+                      return await resolvePersonNoteTargetFromContact(
+                        contact,
+                        generation,
+                      )
+                    } catch (error: unknown) {
+                      console.error('resolve-person-note-target failed:', error)
+                      throw error
+                    }
                   },
-                )
-              }
-            },
+                }),
           }
         }
         const { target, title, alias, date, path, generated } = entry.suggestion
